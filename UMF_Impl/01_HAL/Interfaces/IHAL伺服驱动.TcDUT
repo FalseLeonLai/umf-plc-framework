@@ -1,0 +1,74 @@
+// ============================================================
+// 文件：IHAL伺服驱动.TcDUT
+// 层级：L1 HAL 抽象层 - 伺服驱动抽象接口
+// 版本：V1.2
+// 说明：定义伺服驱动的标准接口方法签名
+//       ★ 接口签名冻结，只允许新增方法，不允许修改既有签名
+// 实现：各平台在 01_HAL/Implementations/ 下提供具体实现
+// ============================================================
+
+// ============================================================
+// 注：在 Codesys 3.x 中使用 INTERFACE 关键字定义
+//     在 TIA Portal V17+ 中使用 FB 基类 + EXTENDS 实现
+//     在不支持OOP的平台使用 VTABLE 函数指针表
+//
+// 本文件以 Codesys INTERFACE 语法为基准
+// ============================================================
+
+INTERFACE IHAL伺服驱动
+
+// —— 生命周期 ——
+METHOD 初始化     : tB;
+METHOD 执行       : tB;                 // 周期性调用入口
+
+// —— 使能控制 ——
+METHOD 使能       : tB;
+  VAR_INPUT
+    x使能: tB;
+  END_VAR
+
+// —— 运动命令 ——
+METHOD 绝对定位    : tB;
+  VAR_INPUT
+    f目标: tF64;
+    f速度: tF64;
+    f加速度: tF64;
+    f减速度: tF64;
+  END_VAR
+
+METHOD 相对定位    : tB;
+  VAR_INPUT
+    f增量: tF64;
+    f速度: tF64;
+    f加速度: tF64;
+    f减速度: tF64;
+  END_VAR
+
+METHOD 点动       : tB;
+  VAR_INPUT
+    x方向: tB;      // TRUE=正向, FALSE=负向
+    f速度: tF64;
+  END_VAR
+
+METHOD 归零       : tB;
+  VAR_INPUT
+    n模式: INT;
+    f搜索速度: tF64;
+    f爬行速度: tF64;
+  END_VAR
+
+METHOD 停止       : tB;
+  VAR_INPUT
+    f减速度: tF64;
+  END_VAR
+
+// —— 状态读取 ——
+METHOD 读取位置    : tF64;
+METHOD 读取速度    : tF64;
+METHOD 读取力矩    : tF64;
+METHOD 读取状态    : st驱动器状态;
+
+// —— 故障处理 ——
+METHOD 清故障     : tB;
+
+END_INTERFACE

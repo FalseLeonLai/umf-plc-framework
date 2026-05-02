@@ -1,0 +1,40 @@
+// ============================================================
+// 功能块：fb报警通道
+// 文件：02_Common/Alarm/fb报警通道.TcPOU
+// 层级：L2 通用服务层
+// 版本：V1.2
+// 说明：单通道报警检测 — 含消抖延时 + 自动上报
+// ============================================================
+FUNCTION_BLOCK fb报警通道
+VAR_INPUT
+    x触发条件   : tB;            // 原始触发条件
+    t延时       : tT;            // 消抖延时（0=立即触发）
+    n编码       : DWORD;         // 报警码
+    e级别       : e报警级别;
+    refPool     : fb报警管理器;   // 报警池引用
+END_VAR
+VAR_OUTPUT
+    x活跃       : tB;            // 报警活跃
+END_VAR
+VAR
+    t消抖计时   : fb定时器封装;
+    x已上报     : tB;            // 防止重复上报
+END_VAR
+
+// —— 消抖 ——
+IF t延时 > T#0S THEN
+    t消抖计时(x启动 := x触发条件, t预设时间 := t延时);
+    x活跃 := t消抖计时.x超时;
+ELSE
+    x活跃 := x触发条件;
+END_IF;
+
+// —— 上报/清除 ——
+IF x活跃 AND NOT x已上报 THEN
+    refPool.写报警(n编码 := n编码, e级别 := e级别, s描述 := '');
+    x已上报 := TRUE;
+ELSIF NOT x活跃 THEN
+    x已上报 := FALSE;
+END_IF;
+
+END_FUNCTION_BLOCK

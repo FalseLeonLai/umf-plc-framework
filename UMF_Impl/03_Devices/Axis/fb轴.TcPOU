@@ -1,0 +1,180 @@
+// ============================================================
+// 功能块：fb轴 EXTENDS fb_设备_基类
+// 文件：03_Devices/Axis/fb轴.TcPOU
+// 层级：L3 设备对象层
+// 版本：V1.3 ★ 重构：从 V1.2 250行 → V1.3 ~80行（OOP基类派生）
+// 说明：通用轴设备FB — 仅实现差异部分（异常检测/动作分发/状态字填充）
+// ============================================================
+FUNCTION_BLOCK fb轴 EXTENDS fb_设备_基类
+VAR_IN_OUT
+    refCfg          : st轴配置;              // 轴配置引用
+END_VAR
+VAR_INPUT
+    refHAL          : IHAL伺服驱动;          // ★ V1.4 D1：HAL 接口引用（INTERFACE）
+END_VAR
+VAR
+    // —— 报警通道 ——
+    fb报警_跟随误差 : fb报警通道;
+    fb报警_超程     : fb报警通道;
+    fb报警_力矩     : fb报警通道;
+
+    // —— 运动数据 ——
+    f当前位置       : tF64;
+    f当前力矩       : tF64;
+    f目标位置       : tF64;
+    f跟随误差       : tF64;
+    st驱动状态      : st驱动器状态;
+END_VAR
+
+// ============================================================
+// ★ 重写：获取设备ID
+// ============================================================
+METHOD PROTECTED 获取设备ID : tU32
+    获取设备ID := refCfg.n设备ID;
+END_METHOD
+
+// ============================================================
+// ★ 重写：前置处理 — HAL读取 + 联锁计算
+// ============================================================
+METHOD PROTECTED 前置处理 : tB
+    // 快速退出：轴未启用
+    IF NOT refCfg.x启用 THEN
+        stSts.e当前状态 := e待机;
+        前置处理 := FALSE;
+        RETURN;
+    END_IF;
+
+    // HAL读取
+    st驱动状态 := refHAL.读取状态();
+    f当前位置 := refHAL.读取位置();
+    f当前力矩 := refHAL.读取力矩();
+    f跟随误差 := ABS(f当前位置 - f目标位置);
+
+    前置处理 := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ 重写（必须）：异常检测 — 跟随误差/超程/力矩/超时
+// ============================================================
+METHOD PROTECTED OVERRIDE 异常检测 : tB
+    // —— 跟随误差 ——
+    fb报警_跟随误差(
+        x触发条件 := f跟随误差 > refCfg.f跟随误差阈值,
+        t延时     := refCfg.t跟随误差延时,
+        n编码     := refCfg.n报警码基址 + DWORD#16#0001,
+        e级别     := e故障,
+        refPool   := refAlarmPool
+    );
+
+    // —— 硬限位超程（e严重）——
+    fb报警_超程(
+        x触发条件 := (f当前位置 < refCfg.f硬限位负)
+                  OR (f当前位置 > refCfg.f硬限位正),
+        t延时     := T#0S,
+        n编码     := refCfg.n报警码基址 + DWORD#16#0002,
+        e级别     := e严重,
+        refPool   := refAlarmPool
+    );
+
+    // —— 力矩监控 ——
+    IF refCfg.x力矩监控启用 THEN
+        fb报警_力矩(
+            x触发条件 := f当前力矩 > refCfg.f力矩故障阈值,
+            t延时     := T#0S,
+            n编码     := refCfg.n报警码基址 + DWORD#16#0003,
+            e级别     := e故障,
+            refPool   := refAlarmPool
+        );
+    END_IF;
+
+    stSts.x有故障 := fb报警_跟随误差.x活跃 OR fb报警_超程.x活跃 OR fb报警_力矩.x活跃;
+    异常检测 := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ 重写（必须）：状态动作分发 — 按状态执行HAL命令
+// ============================================================
+METHOD PROTECTED OVERRIDE 状态动作分发 : tB
+    CASE fb状态机.e当前状态 OF
+        e未初始化:
+            refHAL.初始化();
+
+        e待机:
+            refHAL.使能(x使能 := FALSE);
+
+        e就绪:
+            IF NOT st驱动状态.x已使能 THEN
+                refHAL.使能(x使能 := TRUE);
+            END_IF;
+
+        e运行:
+            f目标位置 := stCmd.f目标位置;
+            IF f目标位置 = 0.0 THEN
+                f目标位置 := f当前位置;
+            END_IF;
+            // 软限位钳位
+            IF refCfg.x软限位启用 THEN
+                f目标位置 := LIMIT(refCfg.f软限位负, f目标位置, refCfg.f软限位正);
+            END_IF;
+
+            refHAL.绝对定位(
+                f目标   := f目标位置,
+                f速度   := SEL(stCmd.f目标速度 > 0.0,
+                                 refCfg.f默认速度,
+                                 MIN(stCmd.f目标速度, refCfg.f最大速度)),
+                f加速度 := refCfg.f默认加速度,
+                f减速度 := refCfg.f默认减速度
+            );
+
+        e暂停:
+            refHAL.停止(f减速度 := refCfg.f默认减速度);
+
+        e停止:
+            refHAL.停止(f减速度 := refCfg.f急停减速度);
+
+        e故障:
+            refHAL.停止(f减速度 := refCfg.f急停减速度);
+            refHAL.使能(x使能 := FALSE);
+
+        e复位:
+            refHAL.清故障();
+            refAlarmPool.清除(n设备ID := refCfg.n设备ID);
+
+    ELSE
+        refHAL.停止(f减速度 := refCfg.f急停减速度);
+    END_CASE;
+
+    状态动作分发 := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ 重写（必须）：状态字填充 — 设备特有数据
+// ============================================================
+METHOD PROTECTED OVERRIDE 状态字填充 : tB
+    stSts.e当前状态    := fb状态机.e当前状态;
+    stSts.nAck_CmdID   := stCmd.nCmdID;
+    stSts.f实际位置    := f当前位置;
+    stSts.f实际速度    := refHAL.读取速度();
+    stSts.f实际力矩    := f当前力矩;
+    stSts.f反馈值      := f当前位置;
+    stSts.x已使能      := st驱动状态.x已使能;
+    stSts.x就绪        := fb状态机.e当前状态 = e就绪;
+    stSts.x运行中      := fb状态机.e当前状态 = e运行;
+    stSts.x到位        := st驱动状态.x到位 AND (f跟随误差 < refCfg.f到位窗口);
+    stSts.x完成        := fb状态机.x状态变化 AND (fb状态机.e当前状态 = e就绪);
+    stSts.x有故障      := fb状态机.e当前状态 = e故障;
+    stSts.n活跃故障码  := refAlarmPool.获取活跃故障(refCfg.n设备ID);
+
+    // 错误描述
+    IF fb报警_跟随误差.x活跃 THEN
+        stSts.s错误描述 := '跟随误差超限';
+    ELSIF fb报警_超程.x活跃 THEN
+        stSts.s错误描述 := '硬限位触发';
+    ELSIF fb报警_力矩.x活跃 THEN
+        stSts.s错误描述 := '力矩超限';
+    END_IF;
+
+    状态字填充 := TRUE;
+END_METHOD
+
+END_FUNCTION_BLOCK

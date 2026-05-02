@@ -1,0 +1,73 @@
+// ============================================================
+// 功能块：fb性能监视
+// 文件：02_Common/Diagnostic/fb性能监视.TcPOU
+// 层级：L2 通用服务层 - ★ V1.3 新增
+// 版本：V1.3
+// 说明：周期检测扫描周期超限 + CPU负载估算 + 降级处理触发
+// ============================================================
+FUNCTION_BLOCK fb性能监视
+VAR_INPUT
+    n配置周期us    : tU32 := 20000;     // OB_Main配置周期（微秒）
+    n实际耗时us    : tU32;              // 本周期实际耗时
+END_VAR
+VAR_OUTPUT
+    nCPU负载百分比 : USINT;             // 估算CPU负载
+    e周期状态      : e报警级别;          // 周期健康状态
+    x触发降级      : tB;                // 触发降级（关闭Trace等）
+END_VAR
+VAR_IN_OUT
+    refAlarmPool   : fb报警管理器;
+    refDiag        : fb诊断记录器;
+END_VAR
+VAR
+    f负载比        : tF64;
+END_VAR
+
+// —— 负载估算 ——
+IF n配置周期us > 0 THEN
+    f负载比 := TO_LREAL(n实际耗时us) / TO_LREAL(n配置周期us);
+    nCPU负载百分比 := TO_USINT(f负载比 * 100.0);
+ELSE
+    nCPU负载百分比 := 0;
+END_IF;
+
+// —— 周期状态判定 ——
+IF f负载比 <= 1.2 THEN
+    e周期状态 := e无报警;               // 正常
+    x触发降级 := FALSE;
+ELSIF f负载比 <= 1.5 THEN
+    e周期状态 := e警告;                 // 轻度超限
+    x触发降级 := FALSE;
+ELSIF f负载比 <= 2.0 THEN
+    e周期状态 := e故障;                 // 中度超限
+    x触发降级 := TRUE;                  // 触发降级
+ELSE
+    e周期状态 := e严重;                 // 严重超限
+    x触发降级 := TRUE;
+END_IF;
+
+// —— 报警写入 ——
+IF e周期状态 >= e警告 THEN
+    refAlarmPool.写报警(
+        n编码 := DWORD#16#FFFFF001,
+        e级别 := e周期状态,
+        n源设备ID := 0,
+        s描述 := '扫描周期超限',
+        s扩展数据 := '',
+        x触发条件 := TRUE,
+        t防抖延时 := T#1S
+    );
+END_IF;
+
+// —— 降级处理 ——
+IF x触发降级 THEN
+    refDiag.写事件(
+        e类型 := e事件_自定义,
+        n源ID := 0,
+        n参数1 := 0,
+        n参数2 := n实际耗时us,
+        s描述 := '性能降级触发'
+    );
+END_IF;
+
+END_FUNCTION_BLOCK

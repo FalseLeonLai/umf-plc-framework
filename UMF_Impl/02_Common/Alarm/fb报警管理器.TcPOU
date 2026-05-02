@@ -1,0 +1,281 @@
+// ============================================================
+// 功能块：fb报警管理器
+// 文件：02_Common/Alarm/fb报警管理器.TcPOU
+// 层级：L2 通用服务层
+// 版本：V1.3 ★ 重构：首出快照 + 防抖 + 历史环形缓冲 + 确认机制
+// 说明：全局报警池，三区架构：
+//       1. 活跃报警字典 (arr活跃报警[128]) — O(1)查找
+//       2. 历史环形缓冲 (arr历史报警[256]) — 已消除归档
+//       3. 首出快照 (st首出快照) — 故障群发时的首因
+// ============================================================
+FUNCTION_BLOCK fb报警管理器
+VAR
+    // —— 1. 活跃报警字典 ——
+    arr活跃报警    : ARRAY[0..127] OF st报警条目;
+    n活跃上限      : tU16 := 128;
+
+    // —— 2. 历史环形缓冲 ——
+    arr历史报警    : ARRAY[0..255] OF st报警条目;
+    n历史深度      : tU16 := 256;
+    n历史写指针    : tU16;
+
+    // —— 3. 首出快照 ——
+    st首出快照     : st黑盒快照;          // ★ V1.3 故障首因捕获
+
+    // —— 统计 ——
+    n总报警数      : tU32;
+END_VAR
+VAR_OUTPUT
+    st汇总         : st报警列表;
+END_VAR
+VAR_IN_OUT
+    refDiag        : fb诊断记录器;        // ★ V1.3 诊断追溯
+END_VAR
+
+// ============================================================
+// ★ V1.3 写报警（含防抖 + 首出 + 事件日志同步）
+// ============================================================
+METHOD 写报警 : tB
+VAR_INPUT
+    n编码          : DWORD;
+    e级别          : e报警级别;
+    n源设备ID      : tU32;
+    s描述          : tStr120;
+    s扩展数据      : tStr80;
+    x触发条件      : tB;
+    t防抖延时      : tT := T#0S;         // ★ V1.3 防抖延时
+END_VAR
+VAR
+    n索引          : tU16;
+    x已存在        : tB;
+    i              : tU16;
+    fb防抖         : fb防抖定时器;
+END_VAR
+
+// —— 防抖处理 ——
+IF t防抖延时 > T#0S THEN
+    fb防抖(x输入 := x触发条件, t延时 := t防抖延时);
+    IF NOT fb防抖.x稳定输出 THEN
+        RETURN;
+    END_IF;
+ELSIF NOT x触发条件 THEN
+    // 触发条件消失：尝试消除
+    THIS^.消除报警(n编码 := n编码);
+    RETURN;
+END_IF;
+
+// —— 查找活跃报警 ——
+x已存在 := FALSE;
+FOR i := 0 TO 127 DO
+    IF arr活跃报警[i].x活跃 AND arr活跃报警[i].n编码 = n编码 THEN
+        // 已存在：更新
+        arr活跃报警[i].n触发次数 := arr活跃报警[i].n触发次数 + 1;
+        arr活跃报警[i].t最近触发 := HAL_获取系统时间戳();
+        arr活跃报警[i].s扩展数据 := s扩展数据;
+        x已存在 := TRUE;
+        写报警 := TRUE;
+        EXIT;
+    END_IF;
+END_FOR;
+
+IF x已存在 THEN
+    RETURN;
+END_IF;
+
+// —— 新报警：找空闲位 ——
+FOR i := 0 TO 127 DO
+    IF NOT arr活跃报警[i].x活跃 THEN
+        n索引 := i;
+        EXIT;
+    END_IF;
+END_FOR;
+
+// —— 初始化报警条目 ——
+arr活跃报警[n索引].n编码      := n编码;
+arr活跃报警[n索引].e级别      := e级别;
+arr活跃报警[n索引].n源设备ID  := n源设备ID;
+arr活跃报警[n索引].s描述      := s描述;
+arr活跃报警[n索引].s扩展数据  := s扩展数据;
+arr活跃报警[n索引].t首次触发  := HAL_获取系统时间戳();
+arr活跃报警[n索引].t最近触发  := arr活跃报警[n索引].t首次触发;
+arr活跃报警[n索引].n触发次数  := 1;
+arr活跃报警[n索引].x活跃      := TRUE;
+arr活跃报警[n索引].x已确认    := FALSE;
+arr活跃报警[n索引].x是首出    := FALSE;
+
+// —— ★ V1.3 首出判定 ——
+IF (e级别 >= e故障) AND NOT st首出快照.x已记录 THEN
+    st首出快照.x已记录 := TRUE;
+    st首出快照.n触发原因码 := n编码;
+    st首出快照.t触发时刻 := arr活跃报警[n索引].t首次触发;
+    st首出快照.s触发描述 := s描述;
+    arr活跃报警[n索引].x是首出 := TRUE;
+END_IF;
+
+// —— ★ V1.3 同步EventLog ——
+refDiag.写事件(
+    e类型 := e事件_报警产生,
+    n源ID := n源设备ID,
+    n参数1 := SHR(n编码, 16),
+    n参数2 := n编码 AND 16#FFFF,
+    s描述 := s描述
+);
+
+n总报警数 := n总报警数 + 1;
+写报警 := TRUE;
+
+END_METHOD
+
+// ============================================================
+// ★ V1.3 消除报警（仅当已确认或低级别 → 推入历史环形缓冲）
+// ============================================================
+METHOD 消除报警 : tB
+VAR_INPUT
+    n编码          : DWORD;
+END_VAR
+VAR
+    i              : tU16;
+END_VAR
+
+FOR i := 0 TO 127 DO
+    IF arr活跃报警[i].x活跃 AND arr活跃报警[i].n编码 = n编码 THEN
+        // 消除条件：低级别直接消除；高级别需已确认
+        IF (arr活跃报警[i].e级别 < e故障) OR arr活跃报警[i].x已确认 THEN
+            arr活跃报警[i].x活跃 := FALSE;
+            arr活跃报警[i].t消除时间 := HAL_获取系统时间戳();
+
+            // 推入历史环形缓冲
+            arr历史报警[n历史写指针] := arr活跃报警[i];
+            n历史写指针 := (n历史写指针 + 1) MOD n历史深度;
+
+            // EventLog同步
+            refDiag.写事件(
+                e类型 := e事件_报警消除,
+                n源ID := arr活跃报警[i].n源设备ID,
+                n参数1 := SHR(n编码, 16),
+                n参数2 := n编码 AND 16#FFFF,
+                s描述 := ''
+            );
+
+            消除报警 := TRUE;
+        END_IF;
+        RETURN;
+    END_IF;
+END_FOR;
+
+消除报警 := FALSE;
+END_METHOD
+
+// ============================================================
+// HMI确认报警
+// ============================================================
+METHOD 确认报警 : tB
+VAR_INPUT
+    n编码          : DWORD;
+END_VAR
+VAR
+    i              : tU16;
+END_VAR
+
+FOR i := 0 TO 127 DO
+    IF arr活跃报警[i].x活跃 AND arr活跃报警[i].n编码 = n编码 THEN
+        arr活跃报警[i].x已确认 := TRUE;
+        arr活跃报警[i].t确认时间 := HAL_获取系统时间戳();
+
+        refDiag.写事件(
+            e类型 := e事件_报警确认,
+            n源ID := arr活跃报警[i].n源设备ID,
+            n参数1 := SHR(n编码, 16),
+            n参数2 := n编码 AND 16#FFFF,
+            s描述 := ''
+        );
+        确认报警 := TRUE;
+        RETURN;
+    END_IF;
+END_FOR;
+
+确认报警 := FALSE;
+END_METHOD
+
+// ============================================================
+// 清除指定设备的所有报警
+// ============================================================
+METHOD 清除 : tB
+VAR_INPUT
+    n设备ID     : tU32;
+END_VAR
+VAR
+    i           : tU16;
+END_VAR
+
+FOR i := 0 TO 127 DO
+    IF arr活跃报警[i].x活跃 AND arr活跃报警[i].n源设备ID = n设备ID
+       AND arr活跃报警[i].x已确认 THEN
+        arr活跃报警[i].x活跃 := FALSE;
+        arr活跃报警[i].t消除时间 := HAL_获取系统时间戳();
+        arr历史报警[n历史写指针] := arr活跃报警[i];
+        n历史写指针 := (n历史写指针 + 1) MOD n历史深度;
+    END_IF;
+END_FOR;
+
+// 清除首出快照（整机停止时调用）
+IF n设备ID = 0 THEN
+    st首出快照.x已记录 := FALSE;
+END_IF;
+
+END_METHOD
+
+// ============================================================
+// 获取指定设备的活跃故障码
+// ============================================================
+METHOD 获取活跃故障 : DWORD
+VAR_INPUT
+    n设备ID     : tU32;
+END_VAR
+VAR
+    i           : tU16;
+END_VAR
+
+FOR i := 0 TO 127 DO
+    IF arr活跃报警[i].x活跃
+       AND arr活跃报警[i].n源设备ID = n设备ID
+       AND arr活跃报警[i].e级别 >= e故障 THEN
+        获取活跃故障 := arr活跃报警[i].n编码;
+        RETURN;
+    END_IF;
+END_FOR;
+
+获取活跃故障 := 0;
+END_METHOD
+
+// ============================================================
+// 主体执行：每周期汇总活跃报警
+// ============================================================
+METHOD 执行
+VAR
+    i           : tU16;
+    n活跃       : UINT;
+    e最高       : e报警级别;
+END_VAR
+
+n活跃 := 0;
+e最高 := e无报警;
+
+FOR i := 0 TO 127 DO
+    IF arr活跃报警[i].x活跃 THEN
+        IF n活跃 < 16 THEN
+            st汇总.arr条目[n活跃] := arr活跃报警[i];
+        END_IF;
+        n活跃 := n活跃 + 1;
+        IF arr活跃报警[i].e级别 > e最高 THEN
+            e最高 := arr活跃报警[i].e级别;
+        END_IF;
+    END_IF;
+END_FOR;
+
+st汇总.n活跃数 := n活跃;
+st汇总.e最高级别 := e最高;
+
+END_METHOD
+
+END_FUNCTION_BLOCK

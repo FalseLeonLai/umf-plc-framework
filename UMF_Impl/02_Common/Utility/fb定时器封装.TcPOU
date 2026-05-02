@@ -1,0 +1,46 @@
+// ============================================================
+// 功能块：fb定时器封装
+// 文件：02_Common/Utility/fb定时器封装.TcPOU
+// 层级：L2 通用服务层
+// 版本：V1.2
+// 说明：基于HAL绝对时间戳的定时器封装，替代TON，
+//       避免TON实例占用与扫描周期敏感问题
+// ============================================================
+FUNCTION_BLOCK fb定时器封装
+VAR_INPUT
+    x启动       : tB;            // 定时器使能
+    t预设时间   : tT;            // 预设时间
+END_VAR
+VAR_OUTPUT
+    x超时       : tB;            // 定时器输出
+    t已耗时     : tT;            // 已耗时
+    x运行中     : tB;            // 正在计时
+END_VAR
+VAR
+    t起始时间   : tT;            // 启动时刻的绝对时间戳
+    x已启动     : tB;            // 内部启动状态锁存
+END_VAR
+
+// 上升沿：记录起始时间
+IF x启动 AND NOT x已启动 THEN
+    t起始时间 := HAL_获取系统时间();    // 跨平台时间封装
+    x已启动 := TRUE;
+    x运行中 := TRUE;
+ELSIF NOT x启动 THEN
+    x已启动 := FALSE;
+    x运行中 := FALSE;
+    x超时 := FALSE;
+    t已耗时 := T#0S;
+    RETURN;
+END_IF
+
+// 计时
+IF x已启动 THEN
+    t已耗时 := HAL_获取系统时间() - t起始时间;
+    IF t已耗时 >= t预设时间 AND t预设时间 > T#0S THEN
+        x超时 := TRUE;
+        x运行中 := FALSE;
+    END_IF;
+END_IF
+
+END_FUNCTION_BLOCK

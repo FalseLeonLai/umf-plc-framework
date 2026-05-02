@@ -1,0 +1,20 @@
+# TwinCAT build artifacts
+*.compiled-library
+*.compilation-info
+*.library
+*.tpy
+*.tnzip
+*.tpzip
+*.xti
+_Boot/
+_CompileInfo/
+_Libraries/
+
+# IDE / OS
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+.vs/
+Thumbs.db
+Desktop.ini

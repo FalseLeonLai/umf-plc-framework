@@ -1,0 +1,77 @@
+// ============================================================
+// 函数：FC_校验轴配置
+// 文件：02_Common/Validation/FC_校验轴配置.TcPOU
+// 层级：L2 通用服务层 - ★ V1.3 新增
+// 版本：V1.3
+// 说明：对st轴配置进行合法性校验，检测参数非法组合
+//       返回值：TRUE=通过，FALSE=有错误（错误写入报警池）
+// ============================================================
+FUNCTION FC_校验轴配置 : tB
+VAR_INPUT
+    refCfg      : st轴配置;
+END_VAR
+VAR_IN_OUT
+    refAlarmPool : fb报警管理器;
+END_VAR
+VAR
+    x通过       : tB := TRUE;
+    n设备ID     : tU32;
+END_VAR
+
+    n设备ID := refCfg.n设备ID;
+
+    // 1. 版本号检查
+    IF refCfg.n版本号 = 0 THEN
+        refAlarmPool.写报警(
+            n编码 := refCfg.n报警码基址 + DWORD#16#0E01,
+            e级别 := e警告, n源设备ID := n设备ID,
+            s描述 := '配置版本号=0，可能为旧版配置',
+            s扩展数据 := '', x触发条件 := TRUE, t防抖延时 := T#0S
+        );
+    END_IF;
+
+    // 2. 速度合法性
+    IF refCfg.f最大速度 <= 0.0 THEN
+        x通过 := FALSE;
+        refAlarmPool.写报警(
+            n编码 := refCfg.n报警码基址 + DWORD#16#0E02,
+            e级别 := e故障, n源设备ID := n设备ID,
+            s描述 := '最大速度必须大于0', s扩展数据 := '', x触发条件 := TRUE, t防抖延时 := T#0S
+        );
+    END_IF;
+
+    IF refCfg.f默认速度 > refCfg.f最大速度 THEN
+        x通过 := FALSE;
+        refAlarmPool.写报警(
+            n编码 := refCfg.n报警码基址 + DWORD#16#0E03,
+            e级别 := e故障, n源设备ID := n设备ID,
+            s描述 := '默认速度超过最大速度', s扩展数据 := '', x触发条件 := TRUE, t防抖延时 := T#0S
+        );
+    END_IF;
+
+    // 3. 限位合法性
+    IF refCfg.x软限位启用 THEN
+        IF refCfg.f软限位正 <= refCfg.f软限位负 THEN
+            x通过 := FALSE;
+            refAlarmPool.写报警(
+                n编码 := refCfg.n报警码基址 + DWORD#16#0E04,
+                e级别 := e故障, n源设备ID := n设备ID,
+                s描述 := '软限位正<=软限位负', s扩展数据 := '', x触发条件 := TRUE, t防抖延时 := T#0S
+            );
+        END_IF;
+    END_IF;
+
+    // 4. 加速度合法性
+    IF refCfg.f默认加速度 <= 0.0 THEN
+        x通过 := FALSE;
+        refAlarmPool.写报警(
+            n编码 := refCfg.n报警码基址 + DWORD#16#0E05,
+            e级别 := e故障, n源设备ID := n设备ID,
+            s描述 := '默认加速度必须大于0', s扩展数据 := '', x触发条件 := TRUE, t防抖延时 := T#0S
+        );
+    END_IF;
+
+    // 5. 报警码基址不重叠检查（由上层遍历arr轴配置统一检查，此处跳过）
+
+    FC_校验轴配置 := x通过;
+END_FUNCTION

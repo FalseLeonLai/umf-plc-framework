@@ -1,0 +1,190 @@
+// ============================================================
+// 功能块：fb诊断记录器
+// 文件：02_Common/Diagnostic/fb诊断记录器.TcPOU
+// 层级：L2 通用服务层 - ★ V1.3 大幅扩展
+// 版本：V1.3
+// 说明：全链路可观测核心 — EventLog 环形缓冲 + Trace 多通道采样
+//       + 性能监控 + 黑盒冻结
+// ============================================================
+FUNCTION_BLOCK fb诊断记录器
+VAR
+    // —— EventLog 环形缓冲 ——
+    stLog           : st事件日志;
+
+    // —— Trace 追踪缓冲 ——
+    stTrace         : st追踪缓冲;
+
+    // —— 性能监控 ——
+    stPerf          : st性能指标;
+    t主任务开始     : tT;
+
+    // —— 黑盒快照引用（外部传入）——
+    st黑盒          : st黑盒快照;
+END_VAR
+
+// ============================================================
+// ★ V1.3 写事件（EventLog环形缓冲）
+// ============================================================
+METHOD 写事件 : tB
+VAR_INPUT
+    e类型      : e事件类型;
+    n源ID      : tU32;
+    n参数1     : DWORD;
+    n参数2     : DWORD;
+    s描述      : tStr80;
+END_VAR
+
+stLog.arr条目[stLog.n写指针].n序号   := stLog.n下一序号;
+stLog.arr条目[stLog.n写指针].t时间戳 := HAL_获取系统时间戳();
+stLog.arr条目[stLog.n写指针].e类型   := e类型;
+stLog.arr条目[stLog.n写指针].n源ID   := n源ID;
+stLog.arr条目[stLog.n写指针].n参数1  := n参数1;
+stLog.arr条目[stLog.n写指针].n参数2  := n参数2;
+stLog.arr条目[stLog.n写指针].s描述   := s描述;
+
+stLog.n下一序号 := stLog.n下一序号 + 1;
+stLog.n写指针   := (stLog.n写指针 + 1) MOD stLog.n深度;
+
+写事件 := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ V1.3 注册Trace通道
+// ============================================================
+METHOD 注册追踪通道 : tB
+VAR_INPUT
+    n通道ID    : tU16;
+    sName      : tStr80;
+    eDataType  : e追踪类型;
+    x启用      : tB;
+END_VAR
+
+IF stTrace.n通道数 >= stTrace.n通道上限 THEN
+    注册追踪通道 := FALSE;
+    RETURN;
+END_IF;
+
+stTrace.arr通道[stTrace.n通道数].n通道ID   := n通道ID;
+stTrace.arr通道[stTrace.n通道数].sName     := sName;
+stTrace.arr通道[stTrace.n通道数].eDataType := eDataType;
+stTrace.arr通道[stTrace.n通道数].x启用     := x启用;
+
+stTrace.n通道数 := stTrace.n通道数 + 1;
+注册追踪通道 := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ V1.3 Trace周期采样（在OB_Slow中调用）
+// ============================================================
+METHOD Trace周期采样 : tB
+VAR
+    n通道, n样本   : tU16;
+END_VAR
+
+IF stTrace.x冻结 THEN
+    RETURN;
+END_IF;
+
+n样本 := stTrace.n写指针;
+
+FOR n通道 := 0 TO stTrace.n通道数 - 1 DO
+    IF stTrace.arr通道[n通道].x启用 THEN
+        // 注：实际采样值由外部调用方通过METHOD 写入追踪数据填入
+        // 此处为框架骨架
+    END_IF;
+END_FOR;
+
+stTrace.n写指针 := (stTrace.n写指针 + 1) MOD stTrace.n样本上限;
+Trace周期采样 := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ V1.3 写入单个Trace通道数据
+// ============================================================
+METHOD 写入追踪数据 : tB
+VAR_INPUT
+    n通道ID    : tU16;
+    f值        : tF64;
+END_VAR
+VAR
+    n样本       : tU16;
+    n通道       : tU16;
+END_VAR
+
+IF stTrace.x冻结 THEN
+    RETURN;
+END_IF;
+
+// 查找通道
+FOR n通道 := 0 TO stTrace.n通道数 - 1 DO
+    IF stTrace.arr通道[n通道].n通道ID = n通道ID THEN
+        n样本 := stTrace.n写指针;
+        stTrace.arr数据[n样本, n通道] := f值;
+        写入追踪数据 := TRUE;
+        RETURN;
+    END_IF;
+END_FOR;
+
+写入追踪数据 := FALSE;
+END_METHOD
+
+// ============================================================
+// ★ V1.3 故障冻结 — e严重报警触发时调用
+// ============================================================
+METHOD 冻结Trace : tB
+
+IF stTrace.x冻结 THEN
+    RETURN;     // 已冻结
+END_IF;
+
+stTrace.x冻结 := TRUE;
+stTrace.t冻结时刻 := HAL_获取系统时间戳();
+
+// 记录EventLog
+THIS^.写事件(
+    e类型 := e事件_自定义,
+    n源ID := 0,
+    n参数1 := 0,
+    n参数2 := 0,
+    s描述 := 'Trace 已冻结（严重故障触发）'
+);
+
+冻结Trace := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ V1.3 性能监控 — 记录OB_Main开始时刻
+// ============================================================
+METHOD 主任务开始 : tB
+    t主任务开始 := HAL_获取系统时间();
+    主任务开始 := TRUE;
+END_METHOD
+
+// ============================================================
+// ★ V1.3 性能监控 — 记录OB_Main结束时刻并更新指标
+// ============================================================
+METHOD 主任务结束 : tB
+VAR
+    t耗时 : tT;
+    n耗时us : tU32;
+END_VAR
+    t耗时 := HAL_获取系统时间() - t主任务开始;
+    n耗时us := TO_UDINT(TIME_TO_LREAL(t耗时) * 1000.0);
+
+    stPerf.nOB_Main_耗时us := n耗时us;
+    IF n耗时us > stPerf.nOB_Main_最大耗时us THEN
+        stPerf.nOB_Main_最大耗时us := n耗时us;
+    END_IF;
+
+    主任务结束 := TRUE;
+END_METHOD
+
+// ============================================================
+// 主体执行（L2通用服务调用入口）
+// ============================================================
+METHOD 执行
+    // EventLog和Trace为被动写入，主动执行无需额外逻辑
+    // 性能监控由OB_Main调用 主任务开始/结束 方法
+END_METHOD
+
+END_FUNCTION_BLOCK

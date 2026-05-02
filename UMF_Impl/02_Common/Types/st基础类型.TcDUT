@@ -1,0 +1,30 @@
+// ============================================================
+// 文件：st基础类型.TcDUT
+// 层级：L2 通用服务层 - 数据类型别名定义
+// 版本：V1.2
+// 说明：跨平台数据类型别名，全工程强制使用，禁止直接使用原生类型
+// 兼容：Codesys 3.x / TwinCAT 3 / TIA Portal V17+
+// ============================================================
+// IEC 61131-3 原生类型 → 工程别名映射
+// 目的：统一类型宽度，避免跨平台歧义，便于移植
+// ============================================================
+
+TYPE tB : BOOL; END_TYPE                    // 布尔 (bool)
+TYPE tU8 : USINT; END_TYPE                  // 8位无符号 (uint8_t)
+TYPE tU16 : UINT; END_TYPE                  // 16位无符号 (uint16_t)
+TYPE tU32 : UDINT; END_TYPE                 // 32位无符号 (uint32_t)，用于流水号、错误码
+TYPE tI16 : INT; END_TYPE                   // 16位有符号 (int16_t)
+TYPE tI32 : DINT; END_TYPE                  // 32位有符号 (int32_t)，用于步序号
+TYPE tF32 : REAL; END_TYPE                  // 32位浮点 (float)，仅用于HMI显示量
+TYPE tF64 : LREAL; END_TYPE                 // 64位浮点 (double)，运动/温度/力矩等关键量统一使用
+TYPE tT : TIME; END_TYPE                    // 持续时间 (uint32_t ms)
+TYPE tDT : DATE_AND_TIME; END_TYPE          // 时间戳 (struct)
+TYPE tStr80 : STRING(80); END_TYPE          // 错误描述字符串
+TYPE tStr120 : STRING(120); END_TYPE        // 报警描述字符串
+
+// ============================================================
+// 禁用项（严禁在接口中使用）：
+// - 不使用无长度 STRING
+// - 不使用 INT（宽度歧义）
+// - 不使用厂商私有类型（S5TIME / T_MaxString / Variant）
+// ============================================================

@@ -1,0 +1,83 @@
+// ============================================================
+// 功能块：fb_测试_设备状态机
+// 文件：10_Test/fb_测试_设备状态机.TcPOU
+// 层级：测试层 - ★ V1.3 新增
+// 版本：V1.3
+// 说明：fb设备状态机（8态）的单元测试
+//       覆盖合法迁移、非法拒绝、联锁守卫
+// ============================================================
+FUNCTION_BLOCK fb_测试_设备状态机
+VAR
+    fb被测       : fb设备状态机;
+    n测试用例    : INT;
+    n通过数      : tU32;
+    n失败数      : tU32;
+END_VAR
+
+METHOD 执行全部测试 : tB
+    n通过数 := 0; n失败数 := 0;
+
+    // 测试1: 上电→待机（自动迁移）
+    fb被测.e当前状态 := e未初始化;
+    fb被测(e命令 := e命令_无效, x使能 := TRUE, x联锁OK := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e待机 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试2: 待机+使能→就绪
+    fb被测.e当前状态 := e待机;
+    fb被测(e命令 := e命令_使能, x使能 := TRUE, x联锁OK := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e就绪 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试3: 就绪+启动→运行
+    fb被测.e当前状态 := e就绪;
+    fb被测(e命令 := e命令_启动, x启动沿 := TRUE, x联锁OK := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e运行 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试4: 运行+保持→暂停
+    fb被测.e当前状态 := e运行;
+    fb被测(e命令 := e命令_保持, x联锁OK := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e暂停 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试5: 暂停+继续→运行
+    fb被测.e当前状态 := e暂停;
+    fb被测(e命令 := e命令_继续, x联锁OK := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e运行 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试6: 运行+中止→故障
+    fb被测.e当前状态 := e运行;
+    fb被测(e命令 := e命令_中止, refDiag := 0);
+    IF fb被测.e当前状态 = e故障 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试7: 故障+清理→停止
+    fb被测.e当前状态 := e故障;
+    fb被测(e命令 := e命令_清理, refDiag := 0);
+    IF fb被测.e当前状态 = e停止 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试8: 停止+复位→待机
+    fb被测.e当前状态 := e停止;
+    fb被测(e命令 := e命令_复位, x复位沿 := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e待机 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试9: 联锁丢失→拒绝进入就绪
+    fb被测.e当前状态 := e待机;
+    fb被测(e命令 := e命令_使能, x使能 := TRUE, x联锁OK := FALSE, refDiag := 0);
+    IF fb被测.e当前状态 = e待机 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试10: 故障时启动→拒绝
+    fb被测.e当前状态 := e故障;
+    fb被测(e命令 := e命令_启动, x启动沿 := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e故障 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试11: x有故障→自动进入故障
+    fb被测.e当前状态 := e运行;
+    fb被测(e命令 := e命令_无效, x有故障 := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e故障 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    // 测试12: 运行+停止→停止
+    fb被测.e当前状态 := e运行;
+    fb被测(e命令 := e命令_停止, x停止 := TRUE, refDiag := 0);
+    IF fb被测.e当前状态 = e停止 THEN n通过数 := n通过数 + 1; ELSE n失败数 := n失败数 + 1; END_IF;
+
+    执行全部测试 := TRUE;
+END_METHOD
+
+END_FUNCTION_BLOCK
